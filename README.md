@@ -1,18 +1,58 @@
-# Kivo Cloud · private pilot
+# Kivo Cloud
 
-Single-owner storage for Kivo Preview 44 over Tailscale Serve. Only deploy behind the trusted Serve proxy on the private Unix socket. The service relies on the proxy's Tailscale-User-Login identity. Never expose the backend directly or use Funnel. All clients of that owner can access all vault namespaces. Each vault still requires the Kivo passphrase, pairing or recovery key. The service sees object names, sizes, pairing metadata and activity. Keep an independent backup.
+Preview 48.0 is a self-hosted encrypted object store for Kivo Sync. It runs independently of Tailscale. A server operator creates accounts and issues one invitation per device. The browser still needs its own vault pairing or recovery step to decrypt content.
 
-On Linux with systemd, Python 3 and Tailscale HTTPS, check existing Serve configuration and spare disk space first. Place server.py at /opt/kivo-cloud/server.py, kivo-cloud.service in /etc/systemd/system and a single line KIVO_OWNER=your-login in /etc/kivo-cloud.env. Use the login shown by tailscale whois for your client.
+**Server preview only.** The Preview 47 browser supports the [legacy pilot](PILOT.md). It cannot yet enroll with this server. Keep the pilot and its database separate. Never point this service at a live pilot database.
+
+## Quick start
+
+Use a Linux machine with Docker Compose and a local disk for the SQLite volume. Run these commands in the checkout.
 
 ```sh
-systemctl daemon-reload
-systemctl enable --now kivo-cloud
-tailscale serve --bg --https=8443 unix:/run/kivo-cloud/cloud.sock
-tailscale serve status
+docker compose up --build -d --wait
+curl -fsS http://127.0.0.1:18448/healthz
+docker compose exec cloud python cloud.py create home --quota-mib 8192
+docker compose exec cloud python cloud.py invite home desktop
 ```
 
-Test from an authorized client with `curl -f -H 'X-Kivo-Storage: 1' https://server.tailnet.ts.net:8443/v1/test/`. A new namespace returns an empty list. A request without the header must fail. An ordinary browser tab does not provide a web UI. Enter the URL without the trailing slash in Kivo's Sync settings.
+The last command prints a one-time secret valid for 15 minutes. Deliver it privately to the device owner. Keep it out of URLs, shell history and logs. Device labels and account names accept 1–48 lowercase ASCII letters, numbers or hyphens. Each account can have several named vaults under one quota.
 
-The API lists objects with size and ETag. PUT requires If-None-Match * for new objects or the current If-Match for mutable replicas and headers. Only temporary pairing objects permit DELETE. Interrupted transfers and old generations remain on disk. The preview has an 8 GiB aggregate payload limit, a 20,000-row inventory limit and no garbage collector. Monitor disk usage and use SQLite online backup on /var/lib/kivo-cloud/vaults.db before maintenance. Under DynamicUser this path can resolve into /var/lib/private.
+```sh
+docker compose exec cloud python cloud.py devices home
+docker compose exec cloud python cloud.py revoke home desktop
+```
 
-To stop this dedicated endpoint use `tailscale serve --https=8443 off` and `systemctl disable --now kivo-cloud`. Keep the database and owner configuration. No paid hosting, multi-tenant isolation or account administration is included.
+Revocation cancels an invitation or removes a device credential. It does not erase previously downloaded data or rotate the vault key. Issue a fresh invitation to enroll again. There is no public registration or password reset endpoint.
+
+## Deployment
+
+Compose binds to IPv4 loopback on the host. Override KIVO_PORT if needed. Use the same Compose project name across upgrades to keep the named volume. Back up the volume before upgrades using a consistent SQLite backup or a stopped service. Preserve the database and its WAL together. Never use down -v on a live instance.
+
+For remote testing, use a trusted HTTPS reverse proxy on the host, with a dedicated hostname and a valid certificate. Keep the upstream private. Forward Authorization, X-Kivo-Storage, If-Match and If-None-Match. Preserve ETag, Content-Length and the exact body. Disable caching, response compression and chunked upstream uploads. Allow up to 129 MiB, enforce rate and connection limits, and exclude credentials from logs. A minimal Caddy example follows.
+
+```caddyfile
+sync.example.com {
+    request_body {
+        max_size 129MiB
+    }
+    reverse_proxy 127.0.0.1:18448
+}
+```
+
+Use a private network for this preview. Review authentication, proxy limits, backup restoration and available disk space before wider deployment. Account limits cover payload bytes and 20,000 objects per account. Database overhead, interrupted generation copies and retained historical generations can consume additional disk space. There is no automatic cleanup of old vault generations yet.
+
+## Client contract
+
+Send X-Kivo-Storage with value 1 and Authorization with scheme Bearer on all requests except GET /healthz. Use HTTPS for all remote access. Do not follow redirects or forward a device credential to a different origin.
+
+- POST /v1/session exchanges the invitation in the Authorization header for a JSON token field once. Store the resulting device credential in the operating system credential store. If the response is lost, revoke the device and reissue its invitation.
+- GET /v1/session returns account, device, used and quota in bytes, and object count. Device credentials remain valid until revoked. Only digests are stored.
+- GET /v1/{vault}/ lists immediate objects as arrays of name, byte count and ETag. A generation subdirectory has its own listing. Each credential grants access to all vaults belonging to its account.
+- GET and HEAD retrieve objects and metadata. PUT creates with If-None-Match * or replaces a replica or vault header with its current If-Match ETag. DELETE is limited to temporary pairing requests and answers.
+- Handle 401 by requesting enrollment, 412 by refreshing state and 507 by checking quota or object count. Retry temporary 503 errors with backoff.
+
+The server can see account and device labels, object names, sizes, pairing metadata and access patterns. Kivo performs vault encryption on the client. This server does not validate ciphertext or hold vault decryption keys.
+
+## Tests
+
+Run `python test_cloud.py` with Python 3.10+ for a temporary local database and HTTP server. Use `python3 test_cloud.py --compose` only on a dedicated test deployment with the same Compose project and port. A successful run leaves two synthetic accounts with nine bytes of fixture data and no active credentials. Use an isolated test volume in case a test is interrupted.
