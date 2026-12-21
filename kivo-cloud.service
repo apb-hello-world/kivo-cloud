@@ -1,0 +1,24 @@
+[Unit]
+Description=Kivo Cloud private storage
+After=local-fs.target
+
+[Service]
+DynamicUser=yes
+StateDirectory=kivo-cloud
+RuntimeDirectory=kivo-cloud
+RuntimeDirectoryMode=0700
+UMask=0077
+EnvironmentFile=/etc/kivo-cloud.env
+ExecStart=/usr/bin/python3 -I /opt/kivo-cloud/server.py
+Restart=on-failure
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+RestrictAddressFamilies=AF_UNIX
+TasksMax=48
+MemoryMax=1536M
+
+[Install]
+WantedBy=multi-user.target
