@@ -1,3 +1,9 @@
 *
 !cloud.py
 !Dockerfile
+!auth.cjs
+!opaque.cjs
+!factors.py
+
+!backups.py
+!updates.py

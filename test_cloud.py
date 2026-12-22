@@ -52,6 +52,35 @@ def check(port, admin):
     laptop = enroll(a, "laptop")
     bob = enroll(b, "desktop")
     try:
+        api = "/v1/devices"
+        def devices(key):
+            return json.loads(request(key, "GET", api)[1])
+        assert request(alice,"POST","/auth/v1/invite",b"{}")[0] == 403
+        assert request(None,"GET","/invite")[0] == 200
+        assert request(alice,"POST","/auth/v1/signup",b'{"username":"test"}')[0] == 401
+        assert not devices(alice)["manager"]
+        assert request(laptop, "POST", api+"/phone")[0] == 403
+        admin("grant", a, "desktop")
+        assert devices(alice)["manager"] and not devices(bob)["manager"]
+        assert not devices(alice)["admin"] and not devices(alice)["claim"]
+        assert request(alice,"POST","/auth/v1/invite",b"{}")[0] == 403
+        assert devices(laptop)["devices"] == []
+        assert request(alice, "DELETE", api+"/desktop")[0] == 403
+        pending = request(alice, "POST", api+"/phone")
+        assert pending[0] == 201 and request(alice, "POST", api+"/phone")[0] == 409
+        def revision():
+            item = next(d for d in devices(alice)["devices"] if d["name"] == "phone")
+            return {"If-Match": '"'+item["revision"]+'"'}
+        old = revision()
+        invitation = json.loads(pending[1])["invitation"]
+        phone = json.loads(request(invitation, "POST", "/v1/session")[1])["token"]
+        assert not devices(phone)["manager"]
+        assert request(alice, "DELETE", api+"/phone", **old)[0] == 412
+        assert request(alice, "DELETE", api+"/phone", **revision())[0] == 204
+        assert request(phone, "GET", api)[0] == 401
+        admin("ungrant", a, "desktop")
+        assert request(alice, "POST", api+"/phone")[0] == 403
+        print("PASS account management isolation, invitations, stale actions and revocation")
         home = "/v1/home/"
         obj = home + "kivo-sync-31.vault"
         create = {"If-None-Match": "*"}
@@ -97,7 +126,7 @@ def main():
         raise RuntimeError("Assertions required")
     if sys.argv[1:] == ["--compose"]:
         command = ["docker", "compose", "exec", "-T", "cloud", "python", "cloud.py"]
-        port = int(os.environ.get("KIVO_PORT", "18448"))
+        port = int(os.environ.get("KIVO_PORT", "18490"))
         check(port, lambda *args: subprocess.check_output(command + list(args), text=True).strip())
         return
     with tempfile.TemporaryDirectory() as tmp:
@@ -108,6 +137,21 @@ def main():
             check(server.server_port, lambda *args: subprocess.check_output(
                 [sys.executable, cloud.__file__, *args], text=True).strip())
             server.shutdown()
+        with cloud.database() as db:
+            for owner in ("history-a", "history-b"):
+                db.execute("INSERT INTO accounts VALUES (?,?)", (owner, 1024))
+                cloud.event(db, owner, "login")
+            for _ in range(60):
+                cloud.event(db, "history-a", "edit")
+            assert db.execute("SELECT count(*),min(id),max(id) FROM security_events WHERE owner='history-a'").fetchone() == (50, 12, 61)
+            assert db.execute("SELECT kind,id FROM security_events WHERE owner='history-b'").fetchall() == [("login", 1)]
+            assert not cloud.health(db)["backup"]
+        cloud.snapshot()
+        with cloud.database() as db:
+            assert cloud.health(db)["backup"]
+            Path(cloud.DB + ".snapshot").unlink()
+            assert not cloud.health(db)["backup"]
+        print("PASS per-account history retention and snapshot presence")
 
 
 if __name__ == "__main__":

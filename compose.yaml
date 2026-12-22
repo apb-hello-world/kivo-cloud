@@ -1,9 +1,15 @@
 services:
   cloud:
+    image: ${KIVO_IMAGE:-kivo-cloud:49.3}
     build: .
+    pull_policy: never
+    environment:
+      KIVO_BACKUPS: "1"
+      KIVO_SERVER_NAME: "${KIVO_SERVER_NAME:-}"
+      KIVO_FIRST_RUN: "1"
     restart: unless-stopped
     ports:
-      - "127.0.0.1:${KIVO_PORT:-18448}:8080"
+      - "127.0.0.1:${KIVO_PORT:-18490}:8080"
     volumes:
       - cloud-data:/data
     read_only: true
@@ -16,9 +22,29 @@ services:
     pids_limit: 32
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=3).read()"]
-      interval: 30s
+      interval: 10s
       start_period: 5s
       timeout: 5s
       retries: 3
+  backups:
+    image: ${KIVO_IMAGE:-kivo-cloud:49.3}
+    pull_policy: never
+    depends_on:
+      cloud:
+        condition: service_healthy
+    environment:
+      KIVO_BACKUPS: "1"
+    command: ["python", "backups.py", "worker"]
+    restart: unless-stopped
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 512m
+    volumes:
+      - cloud-data:/data
+      - ${KIVO_BACKUP_DEST:-cloud-backups}:/backups
 volumes:
+  cloud-backups:
   cloud-data:
